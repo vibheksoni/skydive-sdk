@@ -1,0 +1,25 @@
+{
+  "api": "openai",
+  "base_url": "",
+  "model": "",
+  "api_key": "",
+  "api_key_env": "",
+  "max_tokens": 8000,
+  "timeout": 180,
+  "coordinates": "auto",
+  "picture_width": 1920,
+  "controls": false,
+  "headers": {},
+  "extra_body": {},
+
+  "stt_url": "",
+  "stt_model": "whisper-1",
+  "tts_url": "",
+  "tts_model": "tts-1",
+  "tts_voice": "alloy",
+  "speech_api_key": "",
+
+  "max_steps": 40,
+  "instructions": "",
+  "debug": false
+}

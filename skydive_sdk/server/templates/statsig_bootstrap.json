@@ -1,0 +1,3 @@
+{
+  "statsigPayload": "{\"feature_gates\":{},\"dynamic_configs\":{},\"layer_configs\":{},\"time\":1798565297541,\"has_updates\":true,\"hash_used\":\"djb2\",\"user\":{\"userID\":\"{{USER}}\",\"customIDs\":{\"account_id\":\"{{ACCOUNT}}\"}},\"sdkInfo\":{\"sdkVersion\":\"0.51.1\",\"sessionId\":\"00000000-0000-4000-8000-000000000002\",\"sdkType\":\"statsig-server-core-python\"},\"evaluated_keys\":{\"userID\":\"{{USER}}\",\"customIDs\":{\"account_id\":\"{{ACCOUNT}}\"}},\"param_stores\":{}}"
+}

@@ -1,0 +1,15 @@
+# Windows only, tested with Python 3.11.
+#
+# WebRTC peer and media decoding in skydive_sdk/server/fake.py, skydive_sdk/server/snap.py
+aiortc==1.18.0
+av==18.1.1
+# Windows UI Automation in elements.py
+comtypes==1.5.1
+# MCP server in mcp_server.py
+fastmcp==2.12.3
+# Audio levels and speech helpers in skydive_sdk/server/speech.py, skydive_sdk/server/fake.py
+numpy>=2
+# Screenshots and image handling in skydive_sdk/client.py, agent.py, elements.py
+pillow>=13
+# Named pipe, job objects and window control in skydive.py, desktop.py, elements.py
+pywin32>=311

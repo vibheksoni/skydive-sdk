@@ -1,0 +1,19 @@
+# private per PC: run token and optional template overrides (see README)
+/.local/
+/config.json
+
+# patched Skydive build, written by install_skydive.py
+/app/
+
+# runtime output
+logs/
+*.log
+*.jsonl
+
+__pycache__/
+*.pyc
+*.orig
+
+# ignore every dot directory: tool caches, .venv, .idea, ...
+.^/
+.*/

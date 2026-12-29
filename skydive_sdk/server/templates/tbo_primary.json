@@ -1,0 +1,73 @@
+{
+  "selection": {
+    "thread_id": "00000000-0000-4000-8000-000000000010",
+    "generation": "00000000-0000-4000-8000-000000000011",
+    "selected_at": "2026-01-01T00:00:00.000Z",
+    "aeon_id": "aeon-{{ACCOUNT}}",
+    "available": true,
+    "messaging_room_id": "room-{{ACCOUNT}}"
+  },
+  "profile": {
+    "id": "profile-{{USER}}",
+    "display_name": "Local User",
+    "avatar_url": "",
+    "avatar": null,
+    "avatar_id": null,
+    "avatar_type": "default",
+    "avatar_manifest": {
+      "resource_bundle_id": "local.avatar.bundle",
+      "schema_version": 1,
+      "appearance": {
+        "eyes": "open",
+        "accessories": [],
+        "model": {
+          "materials": {
+            "body": {
+              "reflectance": 0.5,
+              "surface": "matte",
+              "roughness": 0.5
+            }
+          }
+        },
+        "color": "gray",
+        "depth": 1.0,
+        "sourceCharacter": {
+          "name": "local",
+          "id": "local"
+        },
+        "shape": "round",
+        "eyewear": "none",
+        "schemaVersion": 1
+      }
+    },
+    "color": "gray",
+    "messaging_room_id": "room-{{ACCOUNT}}",
+    "description": null,
+    "activity_reports_enabled": false,
+    "activity_report_parent_page_id": null,
+    "status": "active",
+    "isSafetyFlagged": false,
+    "safety_flag": null,
+    "safety_thread_id": null,
+    "safety_turn_id": null,
+    "aeon_kind": "local",
+    "last_check_in_at": "2026-01-01T00:00:00.000Z",
+    "created_at": "2026-01-01T00:00:00.000Z",
+    "updated_at": "2026-01-01T00:00:00.000Z",
+    "active_root_thread_id": "00000000-0000-4000-8000-000000000010",
+    "has_acknowledged_onboarding": true,
+    "cloud_browser_enabled": true,
+    "browser_session_windows_enabled": false,
+    "pre_provisioned": false,
+    "has_user_message": true,
+    "owner_account_user_id": "{{USER}}",
+    "model_picker_enabled": false,
+    "model_options": [],
+    "model_preference": null,
+    "voice_preference": null,
+    "scope": "personal",
+    "is_admin_paused": false,
+    "is_paused": false,
+    "messaging_room_preview": null
+  }
+}
