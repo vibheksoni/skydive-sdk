@@ -26,6 +26,7 @@ import io
 import json
 import os
 import secrets
+import socket
 import sys
 import threading
 import time
@@ -50,12 +51,17 @@ loop = asyncio.new_event_loop()
 state = {"peers": [], "channels": [], "batch": {}, "task": None, "frame": None, "bias": 0, "waiting": {}, "results": {}, "nack_at": 0,
          "audio": {"frames": 0, "peak": 0, "buffered_s": 0}, "voice": {"chunks": []}, "mute_until": 0.0, "muted_by": 0}
 VOICE_KEEP_MS = 30000  # rolling microphone recording kept for GET /audio
+MAX_BODY = 2 << 20     # 2 MiB cap for local HTTP bodies
 events, news = [], threading.Condition()
 speaking = threading.Lock()
+state_lock = threading.Lock()
+log_lock = threading.Lock()
+cmd_lock = None
 
 
 def is_open():
-    return any(c.readyState == "open" for c in state["channels"])
+    with state_lock:
+        return any(c.readyState == "open" for c in state["channels"])
 
 
 def publish(kind, text):
@@ -72,8 +78,9 @@ def log(rec):
             return
     rec["ts"] = time.strftime("%H:%M:%S")
     line = json.dumps(rec, ensure_ascii=True)
-    with open(LOG, "a", encoding="utf-8") as f:
-        f.write(line + "\n")
+    with log_lock:
+        with open(LOG, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
     print("[fake] " + line[:300], flush=True)
 
 
@@ -142,11 +149,12 @@ async def consume_audio(track):
             a["peak"] = max(int(a["peak"] * 0.95), int(abs(samples.astype("int32")).max(initial=0)))
             now = ntp_ms()
             pcm = samples.astype("<i2").tobytes()
-            chunks = state["voice"]["chunks"]
-            chunks.append({"t0": now - len(samples) * 1000 // speech.RATE, "t1": now, "pcm": pcm})
-            while chunks and chunks[0]["t1"] < now - VOICE_KEEP_MS:
-                del chunks[0]
-            a["buffered_s"] = round(sum(len(c["pcm"]) for c in chunks) / (2 * speech.RATE), 2)
+            with state_lock:
+                chunks = state["voice"]["chunks"]
+                chunks.append({"t0": now - len(samples) * 1000 // speech.RATE, "t1": now, "pcm": pcm})
+                while chunks and chunks[0]["t1"] < now - VOICE_KEEP_MS:
+                    del chunks[0]
+                a["buffered_s"] = round(sum(len(c["pcm"]) for c in chunks) / (2 * speech.RATE), 2)
             if state["muted_by"] or time.time() < state["mute_until"]:
                 cut.reset()  # do not transcribe our own voice
                 continue
@@ -156,7 +164,8 @@ async def consume_audio(track):
 
 def voice_wav(since=None, seconds=3.0):
     """16 kHz mono WAV of the microphone chunks newer than `since` (NTP ms), or the last `seconds`; plus their times."""
-    chunks = list(state["voice"]["chunks"])
+    with state_lock:
+        chunks = list(state["voice"]["chunks"])
     if not chunks:
         return wav_bytes(b""), 0, 0
     cut = since if since is not None else chunks[-1]["t1"] - int(seconds * 1000)
@@ -180,15 +189,25 @@ def say(text):
     """Speak sentence by sentence; returns when finished. Raises if the speech service fails."""
     import queue
     import winsound
-    ready = queue.Queue(2)
+    ready, stop = queue.Queue(2), threading.Event()
+
+    def _put(item):
+        while not stop.is_set():
+            try:
+                ready.put(item, timeout=0.1)
+                return
+            except queue.Full:
+                pass
 
     def make():
         try:
             for s in speech.sentences(text):
-                ready.put(speech.synthesize(CFG, s))
-            ready.put(None)
+                if stop.is_set():
+                    return
+                _put(speech.synthesize(CFG, s))
+            _put(None)
         except Exception as e:
-            ready.put(e)
+            _put(e)
     with speaking:
         state["muted_by"] += 1
         threading.Thread(target=make, daemon=True).start()
@@ -198,6 +217,7 @@ def say(text):
                     raise wav
                 winsound.PlaySound(wav, winsound.SND_MEMORY)
         finally:
+            stop.set()
             state["muted_by"] -= 1
             state["mute_until"] = time.time() + 0.4  # echo and network delay
 
@@ -250,26 +270,36 @@ async def consume(track, receiver):
 
 async def run_commands(channel, commands, since, timeout=8):
     """Run commands in order and return a result for each, unless the person used the PC after `since`."""
-    refused = {"status": "skipped", "code": "user_input"}
-    seen = await exact_time(channel)
-    if since and state["nack_at"] > since:
-        return {"results": [refused] * len(commands)}
-    ids = send_commands(channel, commands, seen)
-    end = time.time() + timeout
-    while time.time() < end and any(c not in state["results"] for c in ids):
-        await asyncio.sleep(0.01)
-        if since and state["nack_at"] > since and time.time() > end - timeout + 1:
-            break  # skips are only reported with the next success; the person is busy, so do not wait
-    missing = refused if since and state["nack_at"] > since else {"status": "unknown", "code": "no_answer"}
-    return {"results": [state["results"].get(c, missing) for c in ids]}
+    global cmd_lock
+    if cmd_lock is None:
+        cmd_lock = asyncio.Lock()
+    async with cmd_lock:
+        refused = {"status": "skipped", "code": "user_input"}
+        seen = await exact_time(channel)
+        if since and state["nack_at"] > since:
+            return {"results": [refused] * len(commands)}
+        ids = send_commands(channel, commands, seen)
+        end = time.time() + timeout
+        while time.time() < end and any(c not in state["results"] for c in ids):
+            await asyncio.sleep(0.01)
+            if since and state["nack_at"] > since and time.time() > end - timeout + 1:
+                break  # skips are only reported with the next success; the person is busy, so do not wait
+        missing = refused if since and state["nack_at"] > since else {"status": "unknown", "code": "no_answer"}
+        return {"results": [state["results"].pop(c, missing) for c in ids]}
 
 
 def on_results(ev):
     for x in ev.get("results", []):
-        state["results"][x.get("command_id")] = x
-        done, d = state["waiting"].get(x.get("command_id"), (None, 0))
-        if done and x.get("status") == "succeeded" and not done.done():
-            done.set_result(d)
+        cid = x.get("command_id")
+        if cid in state["waiting"]:
+            done, d = state["waiting"][cid]
+            if done and x.get("status") == "succeeded" and not done.done():
+                done.set_result(d)
+        else:
+            state["results"][cid] = x
+    if len(state["results"]) > 1000:
+        for k in list(state["results"])[:-500]:
+            state["results"].pop(k, None)
 
 
 def handle_event(channel, ev):
@@ -326,7 +356,8 @@ async def handle_offer(body):
          "state_revision": created.get("state_revision")})
 
     def on_dc(channel):
-        state["channels"].append(channel)
+        with state_lock:
+            state["channels"].append(channel)
         log({"ev": "dc_open", "label": getattr(channel, "label", None), "protocol": getattr(channel, "protocol", None)})
 
         @channel.on("message")
@@ -348,8 +379,10 @@ async def handle_offer(body):
         @channel.on("close")
         def on_close():
             log({"ev": "dc_close", "id": channel.id})
-            if channel in state["channels"]:
-                state["channels"].remove(channel)
+            with state_lock:
+                if channel in state["channels"]:
+                    state["channels"].remove(channel)
+            state["batch"].pop(channel, None)
             if not is_open():
                 state["frame"] = None  # never show a later session an old picture
 
@@ -364,6 +397,10 @@ async def handle_offer(body):
     async def on_state():
         sc = getattr(pc, "sctp", None)
         log({"ev": "pc_state", "state": pc.connectionState, "sctp": str(getattr(sc, "state", None)) if sc is not None else None})
+        if pc.connectionState in ("closed", "failed"):
+            with state_lock:
+                if pc in state["peers"]:
+                    state["peers"].remove(pc)
 
     pc.on("connectionstatechange", on_state)
 
@@ -429,8 +466,9 @@ class H(BaseHTTPRequestHandler):
         wait = max(0.0, min(float(q.get("wait", ["0"])[0]), 30.0))
         deadline = time.time() + wait
         while True:
-            chunks = state["voice"]["chunks"]
-            have_audio = bool(chunks) and (since is None or chunks[-1]["t1"] > since)
+            with state_lock:
+                chunks = state["voice"]["chunks"]
+                have_audio = bool(chunks) and (since is None or chunks[-1]["t1"] > since)
             if have_audio or time.time() >= deadline or not is_open():
                 break
             time.sleep(0.02)
@@ -449,8 +487,13 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.allowed():
             return
-        n = int(self.headers.get("Content-Length", "0"))
-        body = self.rfile.read(n)
+        try:
+            n = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            return self._json(400, {"error": "invalid Content-Length"})
+        if n < 0 or n > MAX_BODY:
+            return self._json(413, {"error": "request body too large"})
+        body = self.rfile.read(n) if n else b""
         if self.path == "/offer":
             try:
                 fut = asyncio.run_coroutine_threadsafe(handle_offer(body), loop)
@@ -460,23 +503,37 @@ class H(BaseHTTPRequestHandler):
                 self._json(500, {"error": str(e)})
         elif self.path == "/commands":  # body = [command, ...] or {"commands": [...], "seen_ms": n}
             async def run():
-                ch = [c for c in state["channels"] if c.readyState == "open"][-1]
+                with state_lock:
+                    open_ch = [c for c in state["channels"] if c.readyState == "open"]
+                if not open_ch:
+                    return None
                 b = json.loads(body)
                 b = {"commands": b} if isinstance(b, list) else b
-                return await run_commands(ch, b["commands"], b.get("seen_ms"), b.get("timeout", 8))
+                return await run_commands(open_ch[-1], b["commands"], b.get("seen_ms"), b.get("timeout", 8))
             try:
-                self._json(200, asyncio.run_coroutine_threadsafe(run(), loop).result(timeout=90))
+                res = asyncio.run_coroutine_threadsafe(run(), loop).result(timeout=90)
+                if res is None:
+                    self._json(409, {"error": "no open session"})
+                else:
+                    self._json(200, res)
             except Exception as e:
                 self._json(500, {"error": repr(e)})
         elif self.path == "/close":  # end every session, so Skydive notices at once
             async def close():
-                for pc in state["peers"]:
+                with state_lock:
+                    peers = list(state["peers"])
+                    state["peers"].clear()
+                for pc in peers:
                     await pc.close()
-            asyncio.run_coroutine_threadsafe(close(), loop).result(timeout=10)
-            self._json(200, {"closed": len(state["peers"])})
+                return len(peers)
+            closed = asyncio.run_coroutine_threadsafe(close(), loop).result(timeout=10)
+            self._json(200, {"closed": closed})
         elif self.path == "/skydive":
-            req = json.loads(body)
-            if not req or not set(req) <= PIPE_KEYS or not all(isinstance(v, bool) for v in req.values()):
+            try:
+                req = json.loads(body)
+            except ValueError:
+                return self._json(400, {"error": "invalid JSON"})
+            if not isinstance(req, dict) or not req or not set(req) <= PIPE_KEYS or not all(isinstance(v, bool) for v in req.values()):
                 return self._json(400, {"error": "allowed: %s, true or false" % sorted(PIPE_KEYS)})
             print("@skydive " + json.dumps(req), flush=True)  # skydive.py owns the pipe and reads this line
             self._json(200, {"ok": True})
@@ -515,7 +572,7 @@ class H(BaseHTTPRequestHandler):
                 news.wait_for(lambda: events and events[-1]["n"] > after, wait)
                 return self._json(200, {"last": events[-1]["n"] if events else 0,
                                         "events": [e for e in events if e["n"] > after]})
-        if self.path == "/frame":  # newest screen frame as JPEG
+        if url.path == "/frame":  # newest screen frame as JPEG
             end = time.time() + 25  # the first picture comes a second or so after the session opens
             while not ((fr := state["frame"]) and fr["captured"]) and is_open() and time.time() < end:
                 time.sleep(0.05)
@@ -533,11 +590,22 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(buf.getvalue())
         elif url.path == "/audio":
             self._audio(url)
-        elif self.path == "/status":
-            self._json(200, {"peers": len(state["peers"]), "audio": state["audio"],
-                             "channels": [{"label": getattr(c, "label", None), "state": c.readyState} for c in state["channels"]]})
+        elif url.path == "/status":
+            with state_lock:
+                peers = len(state["peers"])
+                channels = [{"label": getattr(c, "label", None), "state": c.readyState} for c in state["channels"]]
+            self._json(200, {"peers": peers, "audio": state["audio"], "channels": channels})
         else:
             self._json(404, {})
+
+
+class _ExclusiveHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = False
+
+    def server_bind(self):
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
 
 def run_loop():
@@ -549,6 +617,6 @@ if __name__ == "__main__":
     TOKEN = config.token()
     os.makedirs(LOGS, exist_ok=True)
     threading.Thread(target=run_loop, daemon=True).start()
-    srv = ThreadingHTTPServer(("127.0.0.1", config.FAKE_PORT), H)
+    srv = _ExclusiveHTTPServer(("127.0.0.1", config.FAKE_PORT), H)
     print("[fake] listening on 127.0.0.1:47814", flush=True)
     srv.serve_forever()

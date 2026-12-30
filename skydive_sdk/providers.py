@@ -11,7 +11,7 @@ api in config.json          talks to
 messages: [{"role": "user" | "assistant", "text": str, "image": PNG bytes (optional)}]
 Models answer in plain text, so no API needs tool-calling support.
 """
-import base64, importlib, json, os, time, urllib.error, urllib.request
+import base64, importlib, json, os, time, urllib.error, urllib.parse, urllib.request
 
 DEFAULT_URL = {"openai": "https://api.openai.com/v1", "openai-responses": "https://api.openai.com/v1",
                "anthropic": "https://api.anthropic.com/v1", "gemini": "https://generativelanguage.googleapis.com/v1beta",
@@ -36,7 +36,11 @@ def key(cfg):
 
 def build(cfg, system, messages):
     """(url, headers, body) for one request."""
-    api, k = cfg["api"], key(cfg)
+    api = cfg["api"]
+    if api not in DEFAULT_URL:
+        raise ModelError('unknown api %r in config.json; use one of: %s, or "python:module:function"' % (
+            api, ", ".join(DEFAULT_URL)))
+    k = key(cfg)
     base = (cfg.get("base_url") or DEFAULT_URL[api]).rstrip("/")
     limit = cfg.get("max_tokens") or 8000
     b64 = lambda m: base64.b64encode(m["image"]).decode()
@@ -95,6 +99,8 @@ def parse(api, r):
 
 def post(cfg, url, head, body, tries=3):
     """Send JSON, get JSON. Tries again when the service is busy or unreachable."""
+    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+        raise ModelError("unsupported URL scheme for model API: %r" % (url.split(":", 1)[0],))
     data = json.dumps(body).encode()
     for i in range(tries):
         try:
@@ -114,7 +120,7 @@ def post(cfg, url, head, body, tries=3):
 
 def ask(cfg, system, messages):
     if cfg["api"].startswith("python:"):
-        _, module, name = cfg["api"].split(":")
+        _, module, name = cfg["api"].split(":", 2)
         return getattr(importlib.import_module(module), name)(cfg, system, messages)
     if cfg["api"] == "decisions":
         from . import decisions

@@ -3,7 +3,7 @@
 Both services are plain HTTP and speak the OpenAI audio format (POST .../audio/transcriptions with a WAV file,
 POST .../audio/speech returning WAV). Set their addresses in config.json; anything local or remote works.
 """
-import io, json, re, secrets, urllib.request, wave
+import io, json, re, secrets, urllib.parse, urllib.request, wave
 import numpy as np
 
 RATE = 16000
@@ -54,6 +54,8 @@ def to_wav(samples, rate=RATE):
 
 
 def _post(cfg, url, body, kind):
+    if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+        raise ValueError("unsupported URL scheme for speech API: %r" % (url.split(":", 1)[0],))
     head = {"Content-Type": kind}
     if cfg.get("speech_api_key"):
         head["Authorization"] = "Bearer " + cfg["speech_api_key"]

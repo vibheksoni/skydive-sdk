@@ -8,6 +8,7 @@ Everything else gets an empty 200 so nothing blocks.
 """
 import http.server
 import os
+import socket
 import threading
 import time
 import urllib.request
@@ -16,6 +17,8 @@ from .. import config
 
 USER = os.environ.get("SKYDIVE_LOCAL_USER", "user-local")
 ACCOUNT = os.environ.get("SKYDIVE_LOCAL_ACCOUNT", "acct-local")
+MAX_BODY = 2 << 20  # 2 MiB cap for local requests
+_LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def fixture(name):
@@ -39,15 +42,41 @@ class AccountHandler(http.server.BaseHTTPRequestHandler):
         if body:
             self.wfile.write(body)
 
+    def allowed(self):
+        """Reject browser cross-origin and DNS-rebinding requests; only accept local loopback calls."""
+        host = (self.headers.get("Host") or "").lower()
+        port = self.server.server_address[1]
+        valid_hosts = {f"127.0.0.1:{port}", "127.0.0.1"} if port == 80 else {f"127.0.0.1:{port}"}
+        if host not in valid_hosts or self.headers.get("Origin") or self.headers.get("Sec-Fetch-Site"):
+            self.close_connection = True
+            self.reply(403, b'{"error":"forbidden"}')
+            return False
+        return True
+
     def request_body(self):
-        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.headers.get("Content-Length")
+        if not raw:
+            return b""
+        try:
+            length = int(raw)
+        except ValueError:
+            raise ValueError("invalid Content-Length")
+        if length < 0 or length > MAX_BODY:
+            raise OverflowError("request body too large")
         return self.rfile.read(length) if length else b""
 
     def handle_one(self):
+        if not self.allowed():
+            return
         path = self.path.split("?", 1)[0]
         if path == "/realtime/sd" and self.command == "POST":
             return self.forward_offer()
-        self.request_body()  # drain it, so keep-alive connections stay in sync
+        try:
+            self.request_body()  # drain it, so keep-alive connections stay in sync
+        except ValueError:
+            return self.reply(400, b'{"error":"bad Content-Length"}')
+        except OverflowError:
+            return self.reply(413, b'{"error":"request body too large"}')
         if path in config.FIXTURE_FILES:
             return self.send_fixture(path)
         if path == "/ces/v1/rgstr":
@@ -64,12 +93,17 @@ class AccountHandler(http.server.BaseHTTPRequestHandler):
 
     def forward_offer(self):
         """POST the WebRTC offer body to the realtime server and pass its answer back."""
-        offer = self.request_body()
+        try:
+            offer = self.request_body()
+        except ValueError:
+            return self.reply(400, b'{"error":"bad Content-Length"}')
+        except OverflowError:
+            return self.reply(413, b'{"error":"request body too large"}')
         req = urllib.request.Request(config.BASE + "offer", data=offer,
                                      headers={"Content-Type": "application/json",
                                               "X-Skydive-Token": config.token()})
         try:
-            with urllib.request.urlopen(req, timeout=60) as r:
+            with _LOCAL_OPENER.open(req, timeout=60) as r:
                 self.reply(201, r.read())
             print("[account] realtime answered locally", flush=True)
         except Exception as e:
@@ -92,9 +126,18 @@ class AccountHandler(http.server.BaseHTTPRequestHandler):
         self.reply(200)
 
 
+class _ExclusiveHTTPServer(http.server.ThreadingHTTPServer):
+    allow_reuse_address = False
+
+    def server_bind(self):
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 def serve(port=80, host="127.0.0.1"):
     """Start the account server in a daemon thread; returns the server so the caller can close it."""
-    srv = http.server.ThreadingHTTPServer((host, port), AccountHandler)
+    srv = _ExclusiveHTTPServer((host, port), AccountHandler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     print("[account] serving on http://%s:%d" % (host, port), flush=True)
     return srv

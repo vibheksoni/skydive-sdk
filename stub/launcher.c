@@ -156,8 +156,9 @@ int wmain(int argc, wchar_t **argv) {
             return 2;
         }
     }
-    /* There are argc + 1 child arguments, hence argc separating spaces. */
-    if (!add_size(&command_length, (size_t)argc) ||
+    /* There are at least 2 child arguments (python, script), so at least 1 separating space. */
+    size_t spaces = argc > 1 ? (size_t)argc : 1;
+    if (!add_size(&command_length, spaces) ||
         command_length >= MAX_WINDOWS_COMMAND_LINE) {
         free(script);
         fwprintf(stderr, L"command line exceeds the Windows limit\n");

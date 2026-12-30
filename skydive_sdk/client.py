@@ -35,14 +35,22 @@ class UserInput(SkydiveError):
     """The person used the PC after the last screenshot. Take a new screenshot, then decide again."""
 
 
+_LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def call(path, body=None, timeout=15):
     """One request to the local server; body is sent as JSON."""
     try:
         head = {"X-Skydive-Token": config.token(), "Content-Type": "application/json"}
-        return urllib.request.urlopen(urllib.request.Request(
+        return _LOCAL_OPENER.open(urllib.request.Request(
             config.BASE + path, None if body is None else json.dumps(body).encode(), head), timeout=timeout)
     except urllib.error.HTTPError as e:
-        raise (NotConnected if e.code == 409 else SkydiveError)(json.load(e).get("error", str(e)))
+        raw = e.read()
+        try:
+            msg = json.loads(raw).get("error", str(e))
+        except ValueError:
+            msg = raw.decode("utf-8", "replace")[:300] or str(e)
+        raise (NotConnected if e.code == 409 else SkydiveError)(msg)
     except OSError as e:
         raise NotConnected("Skydive's local server does not answer, start skydive.py (%s)" % e)
 
@@ -68,7 +76,10 @@ def _submit_task(task, wait=12.0):
     element.GetCurrentPattern(10002).QueryInterface(U.IUIAutomationValuePattern).SetValue(task)
     sky = win32process.GetWindowThreadProcessId(hwnd)[1]
     for _ in range(15):
-        win32gui.SetForegroundWindow(hwnd)
+        try:
+            win32gui.SetForegroundWindow(hwnd)
+        except Exception:
+            pass
         try:
             element.SetFocus()
         except Exception:
@@ -195,11 +206,13 @@ class Skydive:
         return im if im.width <= width else im.resize((width, round(im.height * width / im.width)), Image.LANCZOS)
 
     # --- raw commands
-    def send(self, *commands, timeout=8.0):
+    def send(self, *commands, timeout=8.0, seen_ms=None):
         """Run commands in order and return Skydive's result for each."""
-        if self.seen is None:
-            self.screenshot()
-        body = {"commands": commands, "seen_ms": self.seen, "timeout": timeout}
+        if seen_ms is None:
+            if self.seen is None:
+                self.screenshot()
+            seen_ms = self.seen
+        body = {"commands": commands, "seen_ms": seen_ms, "timeout": timeout}
         with call("commands", body, timeout + 15) as r:
             return json.load(r)["results"]
 
@@ -243,10 +256,18 @@ class Skydive:
         self.do(*moves, *[{"type": "computer.click", "button": self._button(button)}] * int(count))
 
     def drag(self, x1, y1, x2, y2, button="left"):
+        err = None
         try:
             self.do(self._at(x1, y1), {"type": "computer.drag", "button": self._button(button)}, self._at(x2, y2))
+        except Exception as e:
+            err = e
+            raise
         finally:
-            self.release()
+            try:
+                self.release()
+            except Exception:
+                if err is None:
+                    raise
 
     def scroll(self, notches, x=None, y=None, horizontal=0):
         """Positive notches scroll up, negative down; positive horizontal scrolls right."""
@@ -282,10 +303,18 @@ class Skydive:
         if not mods:
             self.do(dict(type="computer.press", **keys[0]))
             return
+        err = None
         try:
             self.do(*[dict(type="computer.hold", **k) for k in keys[:-1]], dict(type="computer.press", **keys[-1]))
+        except Exception as e:
+            err = e
+            raise
         finally:
-            self.release()
+            try:
+                self.release()
+            except Exception:
+                if err is None:
+                    raise
 
     def type(self, text):
         try:
@@ -372,11 +401,7 @@ class Skydive:
 
     def release(self):
         """Let go of every held key and button."""
-        seen, self.seen = self.seen, 0
-        try:
-            r = self.send({"type": "computer.release"})[0]
-        finally:
-            self.seen = seen
+        r = self.send({"type": "computer.release"}, seen_ms=0)[0]
         if r["status"] != "succeeded":
             raise SkydiveError("release not confirmed, a key or button may still be held: %s" % r)
 
