@@ -59,6 +59,11 @@ class Pipe:
     def send(self, msg):
         win32file.WriteFile(self.h, (json.dumps(msg) + "\n").encode())
 
+    def close(self):
+        if self.h:
+            win32file.CloseHandle(self.h)
+            self.h = None
+
 
 def die_together():
     """Put this process and all its children in a job that ends them all when the wrapper ends, even if killed."""
@@ -102,8 +107,12 @@ def main():
     job = die_together()  # keep the handle alive until exit
     home = os.path.abspath(os.environ.get("CODEX_HOME") or os.path.expanduser(r"~\.codex"))
     os.makedirs(LOGS, exist_ok=True)
-    out = lambda n: open(os.path.join(LOGS, n + ".log"), "a", encoding="utf-8")
-    procs, requests = [], queue.Queue()
+    log_files = []
+    def out(n):
+        f = open(os.path.join(LOGS, n + ".log"), "a", encoding="utf-8")
+        log_files.append(f)
+        return f
+    procs, requests, pipe = [], queue.Queue(), None
     config.new_token()
     try:
         procs.append(subprocess.Popen([sys.executable, "-m", "skydive_sdk.server.fake"], cwd=HERE, stdout=subprocess.PIPE,
@@ -133,23 +142,26 @@ def main():
                 if time.time() > deadline:
                     sys.exit("Skydive did not connect to the pipe (%s)" % e.strerror)
                 got = []
-            for line in got:
-                if not ready:
-                    if not secrets.compare_digest(line, token):
-                        sys.exit("wrong token on the pipe")
-                    ready = True
-                    pipe.send({"sequence": 0, "login": local_login()})
-                    print("connected, login sent", flush=True)
-                    if a.open or a.agent:
-                        pipe.send({"sequence": 0, "open": True, "sidebar": False})
-                    if a.agent:
-                        procs.append(subprocess.Popen([sys.executable, "-u", os.path.join(HERE, "agent.py")]
-                                                      + ["--voice"] * a.voice))
-                elif line != last:
-                    last = line
-                    print("Skydive:", line[:400], flush=True)
-            while ready and not requests.empty():
-                pipe.send(dict(requests.get(), sequence=0))
+            try:
+                for line in got:
+                    if not ready:
+                        if not secrets.compare_digest(line, token):
+                            sys.exit("wrong token on the pipe")
+                        ready = True
+                        pipe.send({"sequence": 0, "login": local_login()})
+                        print("connected, login sent", flush=True)
+                        if a.open or a.agent:
+                            pipe.send({"sequence": 0, "open": True, "sidebar": False})
+                        if a.agent:
+                            procs.append(subprocess.Popen([sys.executable, "-u", os.path.join(HERE, "agent.py")]
+                                                          + ["--voice"] * a.voice))
+                    elif line != last:
+                        last = line
+                        print("Skydive:", line[:400], flush=True)
+                while ready and not requests.empty():
+                    pipe.send(dict(requests.get(), sequence=0))
+            except pywintypes.error:
+                break
             time.sleep(0.05)
         print("Skydive ended, exit code", sky.poll(), flush=True)
     except KeyboardInterrupt:
@@ -158,6 +170,10 @@ def main():
         for p in procs:
             if p.poll() is None:
                 p.terminate()
+        if pipe:
+            pipe.close()
+        for f in log_files:
+            f.close()
 
 
 if __name__ == "__main__":

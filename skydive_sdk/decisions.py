@@ -23,7 +23,7 @@ ACTIONS = {
 }
 KEYS = {"enter": "confirm, submit, open", "tab": "next field", "escape": "close a popup or menu",
         "win": "open the Start menu, to find a program", "backspace": "delete one character", "ctrl+a": "select all",
-        "ctrl+c": "copy", "ctrl+v": "paste", "ctrl+s": "save", "alt+tab": "switch window", "alt+f4": "close the window",
+        "ctrl+c": "copy", "ctrl+v": "paste", "ctrl+s": "save", "alt+tab": "switch window",
         "down": "next item", "up": "previous item", "left": "left", "right": "right", "space": "toggle, press a button"}
 GRID, ZOOM_GRID = (8, 6), (5, 5)
 
@@ -129,6 +129,7 @@ def ask(cfg, system, messages):
                            "criteria": options}} if len(options) > 1 else {}),
             "key": {"type": "choice", "instructions": "If the next action is pressing a key, which one?", "criteria": KEYS}})
         kind = a["action"]
+        note = kind
         if kind == "type":
             act = {"do": "type", "text": text.result()}
             if not act["text"]:
@@ -147,5 +148,4 @@ def ask(cfg, system, messages):
                 (x, y), note = find(cfg, im, context, "the thing to click next to complete the task"), kind
             act = {"do": "click", "x": x, "y": y, "button": "right" if kind == "right_click" else "left",
                    "count": 2 if kind == "double_click" else 1}
-            act["on"] = note
-    return json.dumps({"note": act.get("on", kind), "actions": [act]})
+    return json.dumps({"note": note, "actions": [act]})
